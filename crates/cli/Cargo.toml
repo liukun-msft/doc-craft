@@ -1,0 +1,22 @@
+[package]
+name = "doc-craft-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+homepage.workspace = true
+authors.workspace = true
+rust-version.workspace = true
+description = "Tiny pure-Rust Office & PDF CLI and MCP Server for AI agents."
+
+[[bin]]
+name = "doc-craft"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = { workspace = true }
+clap = { workspace = true }
+doc-core = { path = "../doc-core" }
+formula-engine = { path = "../formula-engine" }
+serde = { workspace = true }
+serde_json = { workspace = true }
