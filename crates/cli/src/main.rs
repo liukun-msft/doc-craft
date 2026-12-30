@@ -1,5 +1,8 @@
+mod bench;
+mod mcp;
+
 use anyhow::{bail, Context, Result};
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use doc_core::docx::DocxEditSpec;
 use doc_core::model::{DocFormat, ReadOptions};
 use doc_core::pdf::{pdf_extract_pages, pdf_merge, pdf_split};
@@ -141,6 +144,43 @@ enum Commands {
         #[command(subcommand)]
         op: PdfCommands,
     },
+    /// Start built-in pure-Rust JSON-RPC 2.0 MCP Server over stdio
+    Mcp,
+    /// Print ready-to-paste MCP server configuration for Claude Code, Copilot CLI, Codex, or Cursor
+    McpConfig {
+        #[arg(long, value_enum, default_value_t = McpClient::Generic)]
+        client: McpClient,
+    },
+    /// Agent Skill integration commands
+    Skill {
+        #[command(subcommand)]
+        op: SkillCommands,
+    },
+    /// Benchmark inspect / verify / edit / diff across DOCX / XLSX / PPTX / PDF and report binary size
+    Bench {
+        #[arg(short = 'n', long, default_value_t = 20)]
+        iterations: usize,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Generate realistic sample DOCX/XLSX/PPTX/PDF documents in a directory for demos and testing
+    #[command(hide = true)]
+    DemoFixtures { dir: PathBuf },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum McpClient {
+    Generic,
+    Claude,
+    Copilot,
+    Cursor,
+    Codex,
+}
+
+#[derive(Subcommand)]
+enum SkillCommands {
+    /// Print the embedded SKILL.md to stdout
+    Print,
 }
 
 #[derive(Subcommand)]
@@ -438,7 +478,50 @@ fn run() -> Result<ExitCode> {
                 Ok(ExitCode::SUCCESS)
             }
         },
+        Commands::Mcp => {
+            mcp::run_mcp_stdio()?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::McpConfig { client } => {
+            print_mcp_config(client)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::Skill { op } => match op {
+            SkillCommands::Print => {
+                print!("{}", include_str!("../../../SKILL.md"));
+                Ok(ExitCode::SUCCESS)
+            }
+        },
+        Commands::Bench { iterations, json } => {
+            bench::run_bench(iterations, json)?;
+            Ok(ExitCode::SUCCESS)
+        }
+        Commands::DemoFixtures { dir } => {
+            bench::write_demo_fixtures(&dir)?;
+            println!("Wrote demo fixtures to {}", dir.display());
+            Ok(ExitCode::SUCCESS)
+        }
     }
+}
+
+fn print_mcp_config(client: McpClient) -> Result<()> {
+    match client {
+        McpClient::Codex => {
+            println!("[mcp_servers.doc-craft]\ncommand = \"doc-craft\"\nargs = [\"mcp\"]");
+        }
+        McpClient::Copilot | McpClient::Claude | McpClient::Cursor | McpClient::Generic => {
+            let cfg = serde_json::json!({
+                "mcpServers": {
+                    "doc-craft": {
+                        "command": "doc-craft",
+                        "args": ["mcp"]
+                    }
+                }
+            });
+            println!("{}", serde_json::to_string_pretty(&cfg)?);
+        }
+    }
+    Ok(())
 }
 
 fn cmd_inspect(path: &Path, json: bool) -> Result<()> {

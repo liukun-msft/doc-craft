@@ -1,0 +1,39 @@
+name: Record Demo GIF
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  record:
+    name: Build & Record docs/demo.gif
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build release binary
+        run: cargo build --release --bin doc-craft
+      - name: Install doc-craft into PATH & prepare demo fixtures
+        shell: bash
+        run: |
+          sudo cp target/release/doc-craft /usr/local/bin/doc-craft
+          bash docs/demo-setup.sh
+      - name: Record VHS demo GIF
+        uses: charmbracelet/vhs-action@v3
+        with:
+          path: docs/demo.tape
+      - name: Commit and push docs/demo.gif
+        shell: bash
+        run: |
+          git config user.name "liukun-msft"
+          git config user.email "liuku@microsoft.com"
+          git add docs/demo.gif
+          if git diff --cached --quiet; then
+            echo "docs/demo.gif unchanged"
+          else
+            git commit -m "docs: update recorded VHS demo.gif"
+            git push origin HEAD:main
+          fi
