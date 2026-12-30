@@ -216,13 +216,6 @@ flowchart LR
 
 ---
 
-## Sister Projects by [@liukun-msft](https://github.com/liukun-msft)
-
-- [**pg-tap**](https://github.com/liukun-msft/pg-tap) — Zero-intrusion PostgreSQL wire-protocol debugging proxy in Rust with real-time TUI, slow-query & N+1 detection, and fault injection.
-- [**amqp-in-rust**](https://github.com/liukun-msft/amqp-in-rust) — Clean, lightweight AMQP 1.0 broker & protocol implementation in pure Rust.
-- [**mqtt-in-rust**](https://github.com/liukun-msft/mqtt-in-rust) — Pure-Rust MQTT 3.1.1 & 5.0 dev broker with real-time traffic inspection and TUI.
-- [**awesome-ai-landscape**](https://github.com/liukun-msft/awesome-ai-landscape) — Curated landscape of AI agents, MCP servers, and developer tooling.
-
 ## License
 
 MIT © 2026 [Kun Liu](LICENSE)
