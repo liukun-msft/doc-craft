@@ -1,3 +1,4 @@
+pub mod diff;
 pub mod docx;
 pub mod error;
 pub mod fixtures;
@@ -5,12 +6,25 @@ pub mod model;
 pub mod pdf;
 pub mod pptx;
 pub mod security;
+pub mod verify;
 pub mod xlsx;
 pub mod xml_patch;
 
+pub use diff::{
+    diff_bytes, diff_documents, render_diff_markdown, render_diff_terminal, DiffChangeKind,
+    DiffItem, DiffReport,
+};
 pub use error::{DocError, Result};
 pub use model::{DocFormat, EditReport, InspectResult, ReadOptions, ReadResult};
+pub use verify::{
+    render_verify_terminal, verify_bytes, verify_document, Diagnostic, Severity, VerifyReport,
+};
 
+use crate::docx::{edit_docx_bytes, parse_docx_bytes, DocxEditSpec};
+use crate::pptx::{edit_pptx_bytes, parse_pptx_bytes, PptxEditSpec};
+use crate::security::atomic_write_bytes;
+use crate::xlsx::{edit_xlsx_bytes, load_xlsx_bytes, XlsxEditSpec};
+use std::fs;
 use std::path::Path;
 
 /// Inspect any supported document (DOCX / XLSX / PPTX / PDF).
@@ -31,6 +45,104 @@ pub fn read_document(path: &Path, opts: &ReadOptions) -> Result<ReadResult> {
         DocFormat::Pptx => pptx::read_pptx(path, opts),
         DocFormat::Pdf => pdf::read_pdf(path, opts),
     }
+}
+
+/// Surgically edit a DOCX file; when `strict = true`, runs `verify` before writing
+/// and refuses to overwrite the target if any new Error-level diagnostic is introduced.
+pub fn edit_docx_checked(
+    path: &Path,
+    output: &Path,
+    spec: &DocxEditSpec,
+    strict: bool,
+) -> Result<EditReport> {
+    let original = fs::read(path)?;
+    let (patched, changes) = edit_docx_bytes(&original, spec)?;
+    let verification = run_strict_guard(DocFormat::Docx, output, &original, &patched, strict)?;
+    atomic_write_bytes(output, &patched, spec.dry_run, |b| {
+        parse_docx_bytes(b)?;
+        Ok(())
+    })?;
+    Ok(EditReport {
+        path: path.display().to_string(),
+        output_path: output.display().to_string(),
+        format: DocFormat::Docx,
+        dry_run: spec.dry_run,
+        changes,
+        formulas_recalculated: 0,
+        verification,
+    })
+}
+
+/// Surgically edit an XLSX file; when `strict = true`, refuses to write if new Error-level diagnostics appear.
+pub fn edit_xlsx_checked(
+    path: &Path,
+    output: &Path,
+    spec: &XlsxEditSpec,
+    strict: bool,
+) -> Result<EditReport> {
+    let original = fs::read(path)?;
+    let (patched, changes, recalc) = edit_xlsx_bytes(&original, spec)?;
+    let verification = run_strict_guard(DocFormat::Xlsx, output, &original, &patched, strict)?;
+    atomic_write_bytes(output, &patched, spec.dry_run, |b| {
+        load_xlsx_bytes(b)?;
+        Ok(())
+    })?;
+    Ok(EditReport {
+        path: path.display().to_string(),
+        output_path: output.display().to_string(),
+        format: DocFormat::Xlsx,
+        dry_run: spec.dry_run,
+        changes,
+        formulas_recalculated: recalc,
+        verification,
+    })
+}
+
+/// Surgically edit a PPTX file; when `strict = true`, refuses to write if new Error-level diagnostics appear.
+pub fn edit_pptx_checked(
+    path: &Path,
+    output: &Path,
+    spec: &PptxEditSpec,
+    strict: bool,
+) -> Result<EditReport> {
+    let original = fs::read(path)?;
+    let (patched, changes) = edit_pptx_bytes(&original, spec)?;
+    let verification = run_strict_guard(DocFormat::Pptx, output, &original, &patched, strict)?;
+    atomic_write_bytes(output, &patched, spec.dry_run, |b| {
+        parse_pptx_bytes(b)?;
+        Ok(())
+    })?;
+    Ok(EditReport {
+        path: path.display().to_string(),
+        output_path: output.display().to_string(),
+        format: DocFormat::Pptx,
+        dry_run: spec.dry_run,
+        changes,
+        formulas_recalculated: 0,
+        verification,
+    })
+}
+
+fn run_strict_guard(
+    format: DocFormat,
+    output: &Path,
+    original: &[u8],
+    patched: &[u8],
+    strict: bool,
+) -> Result<Option<VerifyReport>> {
+    if !strict {
+        return Ok(None);
+    }
+    let label = output.display().to_string();
+    let before = verify_bytes(format, &label, original)?;
+    let after = verify_bytes(format, &label, patched)?;
+    let newly_introduced = after.new_errors_compared_to(&before);
+    if !newly_introduced.is_empty() {
+        return Err(DocError::StrictVerifyFailed {
+            errors: newly_introduced.len(),
+        });
+    }
+    Ok(Some(after))
 }
 
 #[cfg(test)]
@@ -223,5 +335,163 @@ mod tests {
             CellValue::Number(50.0)
         );
         let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn verify_linters_detect_defects_across_all_four_formats() {
+        // 1. XLSX linter: #DIV/0!, cache-drift, formula-inconsistency, circular-reference
+        let xlsx_bad = build_sample_xlsx(true, true).unwrap();
+        let rx = crate::verify_bytes(crate::DocFormat::Xlsx, "bad.xlsx", &xlsx_bad).unwrap();
+        assert!(!rx.passed);
+        assert!(rx
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "xlsx/formula-error" && d.location == "Revenue!D4"));
+        assert!(rx
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "xlsx/circular-reference"));
+        assert!(rx
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "xlsx/cache-drift" && d.location == "Summary!B2"));
+        assert!(rx
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "xlsx/formula-inconsistency" && d.location == "Revenue!D5"));
+
+        let xlsx_clean = build_sample_xlsx(false, false).unwrap();
+        let rx_ok = crate::verify_bytes(crate::DocFormat::Xlsx, "clean.xlsx", &xlsx_clean).unwrap();
+        assert!(rx_ok.passed);
+        assert_eq!(rx_ok.error_count, 0);
+        assert_eq!(rx_ok.warning_count, 0);
+
+        // 2. PPTX linter: text-overflow, shape-overlap, empty-placeholder
+        let pptx_bad = build_sample_pptx(true).unwrap();
+        let rp = crate::verify_bytes(crate::DocFormat::Pptx, "bad.pptx", &pptx_bad).unwrap();
+        assert!(!rp.passed);
+        assert!(rp
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "pptx/text-overflow"));
+        assert!(rp
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "pptx/shape-overlap"));
+        assert!(rp
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "pptx/empty-placeholder"));
+
+        // 3. DOCX linter: unreplaced-placeholder, heading-jump, empty-table-cell
+        let docx_bad = build_sample_docx(true).unwrap();
+        let rd = crate::verify_bytes(crate::DocFormat::Docx, "bad.docx", &docx_bad).unwrap();
+        assert!(!rd.passed);
+        assert!(rd
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "docx/unreplaced-placeholder"));
+        assert!(rd.diagnostics.iter().any(|d| d.rule == "docx/heading-jump"));
+        assert!(rd
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "docx/empty-table-cell"));
+
+        // 4. PDF linter: scanned/no-text page & corrupt PDF
+        let pdf_scanned = build_sample_pdf(&["Cover text", ""], "Scan Test").unwrap();
+        let rpdf = crate::verify_bytes(crate::DocFormat::Pdf, "scan.pdf", &pdf_scanned).unwrap();
+        assert!(rpdf.passed); // warnings only
+        assert!(rpdf
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "pdf/scanned-no-text" && d.location == "Page 2"));
+
+        let rcorrupt =
+            crate::verify_bytes(crate::DocFormat::Pdf, "broken.pdf", b"not-a-pdf").unwrap();
+        assert!(!rcorrupt.passed);
+        assert!(rcorrupt
+            .diagnostics
+            .iter()
+            .any(|d| d.rule == "pdf/corrupt-document"));
+    }
+
+    #[test]
+    fn edit_strict_refuses_to_overwrite_when_introducing_error() {
+        let tmp =
+            std::env::temp_dir().join(format!("doc_craft_strict_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+
+        let clean_path = tmp.join("model.xlsx");
+        let original = build_sample_xlsx(false, false).unwrap();
+        std::fs::write(&clean_path, &original).unwrap();
+
+        // Attempting to set Revenue!B4=0 introduces #DIV/0! at Revenue!D4
+        let bad_spec = XlsxEditSpec {
+            cell_sets: vec![("Revenue!B4".into(), "0".into())],
+            ..Default::default()
+        };
+        let err = crate::edit_xlsx_checked(&clean_path, &clean_path, &bad_spec, true).unwrap_err();
+        assert!(matches!(
+            err,
+            crate::DocError::StrictVerifyFailed { errors: 1 }
+        ));
+
+        // Verify original file on disk is 100% untouched
+        let on_disk = std::fs::read(&clean_path).unwrap();
+        assert_eq!(on_disk, original);
+
+        // Valid edit succeeds under --strict
+        let good_spec = XlsxEditSpec {
+            cell_sets: vec![("Revenue!B4".into(), "180".into())],
+            ..Default::default()
+        };
+        let report = crate::edit_xlsx_checked(&clean_path, &clean_path, &good_spec, true).unwrap();
+        assert!(report.verification.unwrap().passed);
+
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
+
+    #[test]
+    fn semantic_diff_works_across_all_four_formats() {
+        // XLSX diff
+        let x1 = build_sample_xlsx(true, false).unwrap();
+        let x2 = build_sample_xlsx(false, false).unwrap();
+        let dx = crate::diff_bytes(crate::DocFormat::Xlsx, "v1.xlsx", &x1, "v2.xlsx", &x2).unwrap();
+        assert!(!dx.identical);
+        assert!(dx.items.iter().any(|i| i.location == "Revenue!B4"));
+        assert!(dx.items.iter().any(|i| i.location == "Revenue!D4"));
+        assert!(crate::render_diff_markdown(&dx).contains("```diff"));
+
+        // DOCX diff
+        let d1 = build_sample_docx(true).unwrap();
+        let (d2, _) = edit_docx_bytes(
+            &d1,
+            &DocxEditSpec {
+                replacements: vec![("{{client_name}}".into(), "Fabrikam".into())],
+                table_edits: vec![(0, 1, 1, "$480,000".into())],
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let dd = crate::diff_bytes(crate::DocFormat::Docx, "v1.docx", &d1, "v2.docx", &d2).unwrap();
+        assert!(!dd.identical);
+        assert!(dd.items.iter().any(|i| i.location == "Paragraph 2"));
+        assert!(dd.items.iter().any(|i| i.location.contains("Table 1")));
+
+        // PPTX diff
+        let p1 = build_sample_pptx(true).unwrap();
+        let p2 = build_sample_pptx(false).unwrap();
+        let dp = crate::diff_bytes(crate::DocFormat::Pptx, "v1.pptx", &p1, "v2.pptx", &p2).unwrap();
+        assert!(!dp.identical);
+        assert!(dp.items.iter().any(|i| i.location.contains("Summary Box")));
+
+        // PDF diff
+        let f1 = build_sample_pdf(&["Revenue: 100M"], "V1").unwrap();
+        let f2 = build_sample_pdf(&["Revenue: 140M", "Appendix"], "V2").unwrap();
+        let df = crate::diff_bytes(crate::DocFormat::Pdf, "v1.pdf", &f1, "v2.pdf", &f2).unwrap();
+        assert!(!df.identical);
+        assert!(df.items.iter().any(|i| i.location == "Document / Pages"));
+        assert!(df.items.iter().any(|i| i.location == "Page 1"));
     }
 }

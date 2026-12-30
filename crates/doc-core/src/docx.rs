@@ -537,6 +537,7 @@ pub fn edit_docx(path: &Path, output: &Path, spec: &DocxEditSpec) -> Result<Edit
         dry_run: spec.dry_run,
         changes,
         formulas_recalculated: 0,
+        verification: None,
     })
 }
 

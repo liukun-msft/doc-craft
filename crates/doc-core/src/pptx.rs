@@ -734,6 +734,7 @@ pub fn edit_pptx(path: &Path, output: &Path, spec: &PptxEditSpec) -> Result<Edit
         dry_run: spec.dry_run,
         changes,
         formulas_recalculated: 0,
+        verification: None,
     })
 }
 

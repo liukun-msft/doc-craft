@@ -146,4 +146,6 @@ pub struct EditReport {
     pub dry_run: bool,
     pub changes: Vec<String>,
     pub formulas_recalculated: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verification: Option<crate::verify::VerifyReport>,
 }

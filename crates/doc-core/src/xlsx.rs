@@ -665,6 +665,7 @@ pub fn edit_xlsx(path: &Path, output: &Path, spec: &XlsxEditSpec) -> Result<Edit
         dry_run: spec.dry_run,
         changes,
         formulas_recalculated: recalc,
+        verification: None,
     })
 }
 
